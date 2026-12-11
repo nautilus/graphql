@@ -390,3 +390,37 @@ func TestNetworkQueryer_partial_success(t *testing.T) {
 	}, result)
 	assert.EqualError(t, err, "baz")
 }
+
+type failingReadCloser struct {
+	readErr error
+	closed  bool
+}
+
+func (f *failingReadCloser) Read([]byte) (int, error) {
+	return 0, f.readErr
+}
+
+func (f *failingReadCloser) Close() error {
+	f.closed = true
+	return nil
+}
+
+func TestNetworkQueryer_closesBodyOnReadError(t *testing.T) {
+	t.Parallel()
+	readErr := errors.New("read failed")
+	body := &failingReadCloser{readErr: readErr}
+	queryer := NewSingleRequestQueryer("hello").WithHTTPClient(&http.Client{
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       body,
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	})
+
+	err := queryer.Query(context.Background(), &QueryInput{Query: "query { hello }"}, &map[string]interface{}{})
+	assert.ErrorIs(t, err, readErr)
+	assert.True(t, body.closed, "response body was not closed")
+}
