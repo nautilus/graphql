@@ -814,11 +814,229 @@ func TestIntrospectQueryUnmarshalType_enums(t *testing.T) {
 }
 
 func TestIntrospectQuery_deprecatedFields(t *testing.T) {
-	t.Skip("Not yet implemented")
+	schema, err := IntrospectAPI(&mockJSONQueryer{
+		JSONResult: `{
+			"__schema": {
+				"queryType": {
+					"name": "Query"
+				},
+				"types": [
+					{
+						"kind": "OBJECT",
+						"name": "Query",
+						"fields": [
+							{
+								"name": "withReason",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": true,
+								"deprecationReason": "use current"
+							},
+							{
+								"name": "withoutReason",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": true,
+								"deprecationReason": null
+							},
+							{
+								"name": "current",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": false,
+								"deprecationReason": "a reason on a field that is not deprecated"
+							}
+						]
+					}
+				],
+				"directives": [
+					{
+						"name": "deprecated",
+						"locations": ["FIELD_DEFINITION", "ENUM_VALUE"],
+						"args": [
+							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}}
+						]
+					}
+				]
+			}
+		}`,
+	})
+	require.NoError(t, err)
+	deprecated := schema.Directives["deprecated"]
+	require.NotNil(t, deprecated)
+
+	tests := []struct {
+		field    string
+		expected ast.DirectiveList
+	}{
+		{
+			field: "withReason",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "use current", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			field: "withoutReason",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+			}},
+		},
+		{
+			field:    "current",
+			expected: nil,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.field, func(t *testing.T) {
+			field := schema.Types["Query"].Fields.ForName(test.field)
+			require.NotNil(t, field)
+			assert.Equal(t, test.expected, field.Directives)
+		})
+	}
+}
+
+func TestIntrospectQuery_deprecatedWithoutDirectiveDefinition(t *testing.T) {
+	schema, err := IntrospectAPI(&mockJSONQueryer{
+		JSONResult: `{
+			"__schema": {
+				"queryType": {
+					"name": "Query"
+				},
+				"types": [
+					{
+						"kind": "OBJECT",
+						"name": "Query",
+						"fields": [
+							{
+								"name": "old",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": true,
+								"deprecationReason": null
+							}
+						]
+					},
+					{
+						"kind": "ENUM",
+						"name": "Word",
+						"enumValues": [
+							{
+								"name": "OLD",
+								"isDeprecated": true,
+								"deprecationReason": null
+							}
+						]
+					}
+				]
+			}
+		}`,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, schema.Directives)
+
+	tests := []struct {
+		name       string
+		directives ast.DirectiveList
+	}{
+		{
+			name:       "field",
+			directives: schema.Types["Query"].Fields.ForName("old").Directives,
+		},
+		{
+			name:       "enum value",
+			directives: schema.Types["Word"].EnumValues.ForName("OLD").Directives,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Len(t, test.directives, 1)
+			assert.Same(t, builtInDeprecatedDirective, test.directives[0].Definition)
+		})
+	}
 }
 
 func TestIntrospectQuery_deprecatedEnums(t *testing.T) {
-	t.Skip("Not yet Implemented")
+	schema, err := IntrospectAPI(&mockJSONQueryer{
+		JSONResult: `{
+			"__schema": {
+				"queryType": {
+					"name": "Query"
+				},
+				"types": [
+					{
+						"kind": "ENUM",
+						"name": "Word",
+						"enumValues": [
+							{
+								"name": "WITH_REASON",
+								"isDeprecated": true,
+								"deprecationReason": "use CURRENT"
+							},
+							{
+								"name": "WITHOUT_REASON",
+								"isDeprecated": true,
+								"deprecationReason": null
+							},
+							{
+								"name": "CURRENT",
+								"isDeprecated": false,
+								"deprecationReason": "a reason on a value that is not deprecated"
+							}
+						]
+					}
+				],
+				"directives": [
+					{
+						"name": "deprecated",
+						"locations": ["FIELD_DEFINITION", "ENUM_VALUE"],
+						"args": [
+							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}}
+						]
+					}
+				]
+			}
+		}`,
+	})
+	require.NoError(t, err)
+	deprecated := schema.Directives["deprecated"]
+	require.NotNil(t, deprecated)
+
+	tests := []struct {
+		value    string
+		expected ast.DirectiveList
+	}{
+		{
+			value: "WITH_REASON",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "use CURRENT", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			value: "WITHOUT_REASON",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+			}},
+		},
+		{
+			value:    "CURRENT",
+			expected: nil,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.value, func(t *testing.T) {
+			value := schema.Types["Word"].EnumValues.ForName(test.value)
+			require.NotNil(t, value)
+			assert.Equal(t, test.expected, value.Directives)
+		})
+	}
 }
 
 func TestIntrospectQueryUnmarshalType_inputObjects(t *testing.T) {

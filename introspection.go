@@ -176,6 +176,44 @@ func IntrospectAPI(queryer Queryer, opts ...*IntrospectOptions) (*ast.Schema, er
 		return nil, errors.New("Could not find the root query")
 	}
 
+	// add each directive to the schema
+	for _, directive := range remoteSchema.Directives {
+		// if we dont have a name
+		if directive.Name == "" {
+			return nil, errors.New("could not find directive name")
+		}
+
+		// the list of directive locations
+		locations, err := introspectionUnmarshalDirectiveLocation(directive.Locations)
+		if err != nil {
+			return nil, err
+		}
+
+		// save the directive definition to the schema
+		args, err := introspectionConvertArgList(directive.Args)
+		if err != nil {
+			return nil, err
+		}
+		schema.Directives[directive.Name] = &ast.DirectiveDefinition{
+			Position: &ast.Position{
+				Src: &ast.Source{
+					BuiltIn: isBuiltInDirective(directive.Name),
+				},
+			},
+			Name:        directive.Name,
+			Description: directive.Description,
+			Arguments:   args,
+			Locations:   locations,
+		}
+	}
+
+	// the types below point their deprecated fields and enum values at this definition,
+	// or at the built-in one for a service that does not list the directive
+	deprecated := schema.Directives["deprecated"]
+	if deprecated == nil {
+		deprecated = builtInDeprecatedDirective
+	}
+
 	// reconstructing the schema happens in a few pass throughs
 	// the first builds a map of type names to their definition
 	// the second pass goes over the definitions and reconstructs the types
@@ -183,7 +221,7 @@ func IntrospectAPI(queryer Queryer, opts ...*IntrospectOptions) (*ast.Schema, er
 	// add each type to the schema
 	for _, remoteType := range remoteSchema.Types {
 		// convert turn the API payload into a schema type
-		schemaType := introspectionUnmarshalType(remoteType)
+		schemaType := introspectionUnmarshalType(remoteType, deprecated)
 
 		// check if this type is the QueryType
 		if remoteType.Name == remoteSchema.QueryType.Name {
@@ -279,6 +317,7 @@ func IntrospectAPI(queryer Queryer, opts ...*IntrospectOptions) (*ast.Schema, er
 				Type:        introspectionUnmarshalTypeRef(&field.Type),
 				Description: field.Description,
 				Arguments:   args,
+				Directives:  introspectionDeprecatedDirectives(deprecated, field.IsDeprecated, field.DeprecationReason),
 			})
 		}
 
@@ -293,37 +332,6 @@ func IntrospectAPI(queryer Queryer, opts ...*IntrospectOptions) (*ast.Schema, er
 
 		// save the list of fields in the schema type
 		storedType.Fields = fields
-	}
-
-	// add each directive to the schema
-	for _, directive := range remoteSchema.Directives {
-		// if we dont have a name
-		if directive.Name == "" {
-			return nil, errors.New("could not find directive name")
-		}
-
-		// the list of directive locations
-		locations, err := introspectionUnmarshalDirectiveLocation(directive.Locations)
-		if err != nil {
-			return nil, err
-		}
-
-		// save the directive definition to the schema
-		args, err := introspectionConvertArgList(directive.Args)
-		if err != nil {
-			return nil, err
-		}
-		schema.Directives[directive.Name] = &ast.DirectiveDefinition{
-			Position: &ast.Position{
-				Src: &ast.Source{
-					BuiltIn: isBuiltInDirective(directive.Name),
-				},
-			},
-			Name:        directive.Name,
-			Description: directive.Description,
-			Arguments:   args,
-			Locations:   locations,
-		}
 	}
 
 	// we're done here
@@ -359,7 +367,7 @@ func introspectionConvertArgList(args []IntrospectionInputValue) (ast.ArgumentDe
 	return result, nil
 }
 
-func introspectionUnmarshalType(schemaType IntrospectionQueryFullType) *ast.Definition {
+func introspectionUnmarshalType(schemaType IntrospectionQueryFullType, deprecated *ast.DirectiveDefinition) *ast.Definition {
 	definition := &ast.Definition{
 		Name:        schemaType.Name,
 		Description: schemaType.Description,
@@ -388,10 +396,49 @@ func introspectionUnmarshalType(schemaType IntrospectionQueryFullType) *ast.Defi
 			definition.EnumValues = append(definition.EnumValues, &ast.EnumValueDefinition{
 				Name:        value.Name,
 				Description: value.Description,
+				Directives:  introspectionDeprecatedDirectives(deprecated, value.IsDeprecated, value.DeprecationReason),
 			})
 		}
 	}
 	return definition
+}
+
+// builtInDeprecatedDirective is @deprecated as the October 2021 GraphQL specification defines it, for
+// a service that reports deprecations without listing the directive. It is spelled out here because
+// gqlparser's prelude definition carries the whole prelude source in its positions, which a consumer
+// that serializes a schema writes out once per deprecated element.
+var builtInDeprecatedDirective = &ast.DirectiveDefinition{
+	Name: "deprecated",
+	Arguments: ast.ArgumentDefinitionList{{
+		Name:         "reason",
+		Type:         ast.NamedType("String", &ast.Position{}),
+		DefaultValue: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+	}},
+	Locations: []ast.DirectiveLocation{ast.LocationFieldDefinition, ast.LocationEnumValue},
+	Position:  &ast.Position{Src: &ast.Source{BuiltIn: true}},
+}
+
+// introspectionDeprecatedDirectives rebuilds the @deprecated directive behind the isDeprecated and
+// deprecationReason that introspection reports for a field or an enum value.
+//
+// The directive carries its definition, as it does in a schema gqlparser validated: consumers that
+// merge schemas read it to decide whether two @deprecated on the same element may coexist.
+func introspectionDeprecatedDirectives(definition *ast.DirectiveDefinition, isDeprecated bool, reason string) ast.DirectiveList {
+	if !isDeprecated {
+		return nil
+	}
+
+	directive := &ast.Directive{
+		Name:       "deprecated",
+		Definition: definition,
+	}
+	if reason != "" {
+		directive.Arguments = ast.ArgumentList{{
+			Name:  "reason",
+			Value: &ast.Value{Raw: reason, Kind: ast.StringValue},
+		}}
+	}
+	return ast.DirectiveList{directive}
 }
 
 // introspectionUnmarshalArgumentDefaultValue returns the *ast.Value form of an argument's default value.
