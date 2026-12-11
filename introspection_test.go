@@ -838,6 +838,18 @@ func TestIntrospectQuery_deprecatedFields(t *testing.T) {
 								"deprecationReason": null
 							},
 							{
+								"name": "withEmptyReason",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": true,
+								"deprecationReason": ""
+							},
+							{
+								"name": "withDefaultReason",
+								"type": {"kind": "SCALAR", "name": "String"},
+								"isDeprecated": true,
+								"deprecationReason": "No longer supported"
+							},
+							{
 								"name": "current",
 								"type": {"kind": "SCALAR", "name": "String"},
 								"isDeprecated": false,
@@ -851,7 +863,7 @@ func TestIntrospectQuery_deprecatedFields(t *testing.T) {
 						"name": "deprecated",
 						"locations": ["FIELD_DEFINITION", "ENUM_VALUE"],
 						"args": [
-							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}}
+							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}, "defaultValue": "\"No longer supported\""}
 						]
 					}
 				]
@@ -882,6 +894,32 @@ func TestIntrospectQuery_deprecatedFields(t *testing.T) {
 			expected: ast.DirectiveList{{
 				Name:       "deprecated",
 				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			field: "withEmptyReason",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			field: "withDefaultReason",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
 			}},
 		},
 		{
@@ -980,6 +1018,16 @@ func TestIntrospectQuery_deprecatedEnums(t *testing.T) {
 								"deprecationReason": null
 							},
 							{
+								"name": "WITH_EMPTY_REASON",
+								"isDeprecated": true,
+								"deprecationReason": ""
+							},
+							{
+								"name": "WITH_DEFAULT_REASON",
+								"isDeprecated": true,
+								"deprecationReason": "No longer supported"
+							},
+							{
 								"name": "CURRENT",
 								"isDeprecated": false,
 								"deprecationReason": "a reason on a value that is not deprecated"
@@ -992,7 +1040,7 @@ func TestIntrospectQuery_deprecatedEnums(t *testing.T) {
 						"name": "deprecated",
 						"locations": ["FIELD_DEFINITION", "ENUM_VALUE"],
 						"args": [
-							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}}
+							{"name": "reason", "type": {"kind": "SCALAR", "name": "String"}, "defaultValue": "\"No longer supported\""}
 						]
 					}
 				]
@@ -1023,6 +1071,32 @@ func TestIntrospectQuery_deprecatedEnums(t *testing.T) {
 			expected: ast.DirectiveList{{
 				Name:       "deprecated",
 				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			value: "WITH_EMPTY_REASON",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
+			}},
+		},
+		{
+			value: "WITH_DEFAULT_REASON",
+			expected: ast.DirectiveList{{
+				Name:       "deprecated",
+				Definition: deprecated,
+				Arguments: ast.ArgumentList{{
+					Name:  "reason",
+					Value: &ast.Value{Raw: "No longer supported", Kind: ast.StringValue},
+				}},
 			}},
 		},
 		{

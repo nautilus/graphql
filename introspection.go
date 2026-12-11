@@ -423,22 +423,25 @@ var builtInDeprecatedDirective = &ast.DirectiveDefinition{
 //
 // The directive carries its definition, as it does in a schema gqlparser validated: consumers that
 // merge schemas read it to decide whether two @deprecated on the same element may coexist.
+//
+// A missing or empty reason gets the specification's default: gqlgen reports a bare @deprecated as
+// null, graphql-js and graphql-php as the default, and both must merge as one directive.
 func introspectionDeprecatedDirectives(definition *ast.DirectiveDefinition, isDeprecated bool, reason string) ast.DirectiveList {
 	if !isDeprecated {
 		return nil
 	}
 
-	directive := &ast.Directive{
+	if reason == "" {
+		reason = builtInDeprecatedDirective.Arguments[0].DefaultValue.Raw
+	}
+	return ast.DirectiveList{{
 		Name:       "deprecated",
 		Definition: definition,
-	}
-	if reason != "" {
-		directive.Arguments = ast.ArgumentList{{
+		Arguments: ast.ArgumentList{{
 			Name:  "reason",
 			Value: &ast.Value{Raw: reason, Kind: ast.StringValue},
-		}}
-	}
-	return ast.DirectiveList{directive}
+		}},
+	}}
 }
 
 // introspectionUnmarshalArgumentDefaultValue returns the *ast.Value form of an argument's default value.
