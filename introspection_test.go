@@ -1510,7 +1510,7 @@ func TestIntrospectAPI_retry(t *testing.T) {
 		queryer.FailuresRemaining = 1
 		_, err := IntrospectAPI(queryer)
 		assert.Zero(t, queryer.FailuresRemaining)
-		require.EqualError(t, err, "query failed: foo")
+		require.EqualError(t, err, "capabilities query failed: foo")
 		assert.ErrorIs(t, err, queryer.FailureErr)
 	})
 
@@ -1865,4 +1865,157 @@ enum HelloEnum {
 	var expectedBuffer bytes.Buffer
 	formatter.NewFormatter(&expectedBuffer).FormatSchema(expectedSchema)
 	assert.Equal(t, expectedBuffer.String(), schemaBuffer.String())
+}
+
+// recordingQueryer answers each query with the response its handler gives for that query,
+// and records the queries it received
+type recordingQueryer struct {
+	Respond func(query string) (string, error)
+	Queries []string
+}
+
+func (q *recordingQueryer) Query(ctx context.Context, input *QueryInput, receiver interface{}) error {
+	q.Queries = append(q.Queries, input.Query)
+	jsonResult, err := q.Respond(input.Query)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal([]byte(jsonResult), receiver)
+}
+
+// capabilities of graphql-php 15, as answered to introspectionCapabilitiesQuery
+const capabilitiesListingDeprecatedInputValues = `{
+	"type": {"fields": [
+		{"name": "fields", "args": [{"name": "includeDeprecated"}]},
+		{"name": "inputFields", "args": [{"name": "includeDeprecated"}]}
+	]},
+	"field": {"fields": [
+		{"name": "args", "args": [{"name": "includeDeprecated"}]}
+	]}
+}`
+
+// capabilities of graph-gophers/graphql-go v1.5.0, as answered to introspectionCapabilitiesQuery
+const capabilitiesNotListingDeprecatedInputValues = `{
+	"type": {"fields": [
+		{"name": "fields", "args": [{"name": "includeDeprecated"}]},
+		{"name": "inputFields", "args": []}
+	]},
+	"field": {"fields": [
+		{"name": "args", "args": []}
+	]}
+}`
+
+const introspectionResultWithInputObject = `{
+	"__schema": {
+		"queryType": {"name": "Query"},
+		"types": [
+			{
+				"kind": "INPUT_OBJECT",
+				"name": "Criteria",
+				"inputFields": [
+					{"name": "learningCards", "type": {"kind": "SCALAR", "name": "ID"}},
+					{"name": "learningCard", "type": {"kind": "SCALAR", "name": "ID"}}
+				]
+			}
+		]
+	}
+}`
+
+func respondWithCapabilities(capabilities string) func(string) (string, error) {
+	return func(query string) (string, error) {
+		if query == introspectionCapabilitiesQuery {
+			return capabilities, nil
+		}
+		return introspectionResultWithInputObject, nil
+	}
+}
+
+func TestIntrospectAPI_asksForDeprecatedInputValuesWhenTheServiceCanListThem(t *testing.T) {
+	t.Parallel()
+	queryer := &recordingQueryer{Respond: respondWithCapabilities(capabilitiesListingDeprecatedInputValues)}
+
+	schema, err := IntrospectAPI(queryer)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{introspectionCapabilitiesQuery, introspectionQueryWithDeprecatedInputValues}, queryer.Queries)
+	assert.Contains(t, introspectionQueryWithDeprecatedInputValues, "args(includeDeprecated: true) {")
+	assert.Contains(t, introspectionQueryWithDeprecatedInputValues, "inputFields(includeDeprecated: true) {")
+	assert.NotNil(t, schema.Types["Criteria"].Fields.ForName("learningCard"))
+}
+
+func TestIntrospectAPI_asksWithoutIncludeDeprecatedWhenTheServiceCannotListDeprecatedInputValues(t *testing.T) {
+	t.Parallel()
+	queryer := &recordingQueryer{Respond: respondWithCapabilities(capabilitiesNotListingDeprecatedInputValues)}
+
+	schema, err := IntrospectAPI(queryer)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{introspectionCapabilitiesQuery, IntrospectionQuery}, queryer.Queries)
+	assert.NotContains(t, IntrospectionQuery, "args(includeDeprecated")
+	assert.NotContains(t, IntrospectionQuery, "inputFields(includeDeprecated")
+	assert.NotNil(t, schema.Types["Criteria"])
+}
+
+func TestIntrospectAPI_asksWithoutIncludeDeprecatedWhenTheServiceDoesNotDescribeIntrospectionTypes(t *testing.T) {
+	t.Parallel()
+	queryer := &recordingQueryer{Respond: respondWithCapabilities(`{"type": null, "field": null}`)}
+
+	_, err := IntrospectAPI(queryer)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{introspectionCapabilitiesQuery, IntrospectionQuery}, queryer.Queries)
+}
+
+func TestIntrospectAPI_failsWhenTheCapabilitiesQueryFails(t *testing.T) {
+	t.Parallel()
+	queryer := &recordingQueryer{Respond: func(string) (string, error) {
+		return "", ErrorList{&Error{Message: "service temporarily unavailable"}}
+	}}
+
+	_, err := IntrospectAPI(queryer)
+
+	require.EqualError(t, err, "capabilities query failed: service temporarily unavailable")
+	assert.Equal(t, []string{introspectionCapabilitiesQuery}, queryer.Queries)
+}
+
+func TestIntrospectAPI_retriesTheCapabilitiesQueryWithoutLosingDeprecatedInputValues(t *testing.T) {
+	t.Parallel()
+	capabilityFailuresRemaining := 2
+	queryer := &recordingQueryer{Respond: func(query string) (string, error) {
+		if query == introspectionCapabilitiesQuery && capabilityFailuresRemaining > 0 {
+			capabilityFailuresRemaining--
+			return "", ErrorList{&Error{Message: "service temporarily unavailable"}}
+		}
+		return respondWithCapabilities(capabilitiesListingDeprecatedInputValues)(query)
+	}}
+
+	schema, err := IntrospectAPI(queryer, IntrospectWithRetrier(NewCountRetrier(2)))
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		introspectionCapabilitiesQuery,
+		introspectionCapabilitiesQuery,
+		introspectionCapabilitiesQuery,
+		introspectionQueryWithDeprecatedInputValues,
+	}, queryer.Queries)
+	assert.NotNil(t, schema.Types["Criteria"].Fields.ForName("learningCard"))
+}
+
+func TestIntrospectAPI_keepsAskingForDeprecatedInputValuesWhenTheIntrospectionQueryFails(t *testing.T) {
+	t.Parallel()
+	queryer := &recordingQueryer{Respond: func(query string) (string, error) {
+		if query == introspectionCapabilitiesQuery {
+			return capabilitiesListingDeprecatedInputValues, nil
+		}
+		return "", ErrorList{&Error{Message: "service temporarily unavailable"}}
+	}}
+
+	_, err := IntrospectAPI(queryer, IntrospectWithRetrier(NewCountRetrier(1)))
+
+	require.EqualError(t, err, "query failed: service temporarily unavailable")
+	assert.Equal(t, []string{
+		introspectionCapabilitiesQuery,
+		introspectionQueryWithDeprecatedInputValues,
+		introspectionQueryWithDeprecatedInputValues,
+	}, queryer.Queries)
 }

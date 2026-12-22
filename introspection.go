@@ -137,25 +137,48 @@ func IntrospectAPI(queryer Queryer, opts ...*IntrospectOptions) (*ast.Schema, er
 	opt := mergeIntrospectOptions(opts...)
 	queryer = opt.Apply(queryer)
 
-	query := func() (IntrospectionQueryResult, error) {
-		var result IntrospectionQueryResult
+	withRetries := func(attempt func() error) error {
+		err := attempt()
+		if opt.retrier != nil {
+			// if available, retry on failures
+			var attempts uint = 1
+			for err != nil && opt.retrier.ShouldRetry(err, attempts) {
+				err = attempt()
+				attempts++
+			}
+		}
+		return err
+	}
+
+	// ask the service what it can list before asking for it: a service that rejects or
+	// fails the introspection query must never get a query that asks for less instead
+	var capabilities introspectionCapabilitiesResult
+	err := withRetries(func() error {
+		capabilities = introspectionCapabilitiesResult{}
 		input := &QueryInput{
-			Query:         IntrospectionQuery,
+			Query:         introspectionCapabilitiesQuery,
+			OperationName: "IntrospectionCapabilities",
+		}
+		return errors.WithMessage(queryer.Query(opt.Context(), input, &capabilities), "capabilities query failed")
+	})
+	if err != nil {
+		return nil, err
+	}
+	introspectionQuery := IntrospectionQuery
+	if capabilities.listsDeprecatedInputValues() {
+		introspectionQuery = introspectionQueryWithDeprecatedInputValues
+	}
+
+	// fire the introspection query
+	var result IntrospectionQueryResult
+	err = withRetries(func() error {
+		result = IntrospectionQueryResult{}
+		input := &QueryInput{
+			Query:         introspectionQuery,
 			OperationName: "IntrospectionQuery",
 		}
-		err := queryer.Query(opt.Context(), input, &result)
-		return result, errors.WithMessage(err, "query failed")
-	}
-	// fire the introspection query
-	result, err := query()
-	if opt.retrier != nil {
-		// if available, retry on failures
-		var attempts uint = 1
-		for err != nil && opt.retrier.ShouldRetry(err, attempts) {
-			result, err = query()
-			attempts++
-		}
-	}
+		return errors.WithMessage(queryer.Query(opt.Context(), input, &result), "query failed")
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +621,62 @@ type IntrospectionTypeRef struct {
 }
 
 // IntrospectionQuery is the query that is fired at an API to reconstruct its schema
-var IntrospectionQuery = `
+// when the API cannot list deprecated arguments and input fields
+var IntrospectionQuery = introspectionQuery("")
+
+// introspectionQueryWithDeprecatedInputValues is the query that is fired at an API to reconstruct its schema
+// when the API can list deprecated arguments and input fields. Such an API leaves them out unless asked with
+// includeDeprecated, and a schema built without them rejects every query that still sends one.
+var introspectionQueryWithDeprecatedInputValues = introspectionQuery("(includeDeprecated: true)")
+
+// introspectionCapabilitiesQuery asks an API which arguments its introspection fields accept. Services that
+// predate deprecated arguments and input fields reject includeDeprecated on __Type.inputFields and __Field.args.
+const introspectionCapabilitiesQuery = `
+	query IntrospectionCapabilities {
+		type: __type(name: "__Type") { fields { name args { name } } }
+		field: __type(name: "__Field") { fields { name args { name } } }
+	}
+`
+
+type introspectionCapabilitiesResult struct {
+	Type  *introspectionCapabilitiesType `json:"type"`
+	Field *introspectionCapabilitiesType `json:"field"`
+}
+
+type introspectionCapabilitiesType struct {
+	Fields []struct {
+		Name string `json:"name"`
+		Args []struct {
+			Name string `json:"name"`
+		} `json:"args"`
+	} `json:"fields"`
+}
+
+// listsDeprecatedInputValues is false for an API that does not describe its introspection types,
+// which then gets the query it got before APIs could deprecate arguments and input fields
+func (c introspectionCapabilitiesResult) listsDeprecatedInputValues() bool {
+	return c.Type.fieldAcceptsIncludeDeprecated("inputFields") && c.Field.fieldAcceptsIncludeDeprecated("args")
+}
+
+func (t *introspectionCapabilitiesType) fieldAcceptsIncludeDeprecated(fieldName string) bool {
+	if t == nil {
+		return false
+	}
+	for _, field := range t.Fields {
+		if field.Name != fieldName {
+			continue
+		}
+		for _, arg := range field.Args {
+			if arg.Name == "includeDeprecated" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func introspectionQuery(inputValueArguments string) string {
+	return fmt.Sprintf(`
 	query IntrospectionQuery {
 		__schema {
 			queryType { name }
@@ -625,7 +703,7 @@ var IntrospectionQuery = `
 		fields(includeDeprecated: true) {
 			name
 			description
-			args {
+			args%[1]s {
 				...InputValue
 			}
 			type {
@@ -635,7 +713,7 @@ var IntrospectionQuery = `
 			deprecationReason
 		}
 
-		inputFields {
+		inputFields%[1]s {
 			...InputValue
 		}
 
@@ -693,4 +771,5 @@ var IntrospectionQuery = `
 			}
 		}
 	}
-`
+`, inputValueArguments)
+}

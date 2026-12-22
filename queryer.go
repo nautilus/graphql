@@ -90,10 +90,13 @@ type MockSuccessQueryer struct {
 
 // Query looks up the name of the query in the map of responses and returns the value
 func (q *MockSuccessQueryer) Query(ctx context.Context, input *QueryInput, receiver interface{}) error {
-	// assume the mock is writing the same kind as the receiver
-	reflect.ValueOf(receiver).Elem().Set(reflect.ValueOf(q.Value))
+	value := reflect.ValueOf(q.Value)
+	target := reflect.ValueOf(receiver).Elem()
+	// a query for another kind of result, such as IntrospectAPI's capabilities query, gets an empty one
+	if value.Type().AssignableTo(target.Type()) {
+		target.Set(value)
+	}
 
-	// this will panic if something goes wrong
 	return nil
 }
 
